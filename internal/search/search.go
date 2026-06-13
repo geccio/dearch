@@ -55,9 +55,18 @@ type Options struct {
 	UseGitignore bool
 	// Before and After request that many context lines around each content
 	// match, in the manner of grep -B and -A. They have no effect on
-	// name-only searches.
+	// name-only searches or when OnlyMatching is set.
 	Before int
 	After  int
+	// Invert reports lines that do NOT match ContentPattern, like grep -v.
+	Invert bool
+	// OnlyMatching emits one result per matched substring (the substring
+	// itself), rather than whole lines, like grep -o. It ignores Invert and
+	// context.
+	OnlyMatching bool
+	// MaxDepth, when greater than zero, limits directory recursion to that many
+	// levels below each root (direct children are depth 1).
+	MaxDepth int
 	// Stats, when non-nil, is populated by Run with a summary of the search.
 	Stats *Stats
 }
@@ -180,6 +189,11 @@ func runOne(ctx context.Context, root string, opts Options) ([]Match, int, error
 		}
 
 		if d.IsDir() {
+			// Prune directories at or beyond the depth limit so their contents
+			// are never visited.
+			if opts.MaxDepth > 0 && path != root && depthBelow(root, path) >= opts.MaxDepth {
+				return fs.SkipDir
+			}
 			return nil
 		}
 
@@ -327,6 +341,22 @@ func scanReaderLines(ctx context.Context, path string, reader *bufio.Reader, opt
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
+	// only-matching emits each matched substring on its own; context and
+	// inversion do not apply.
+	if opts.OnlyMatching {
+		line := 0
+		for scanner.Scan() {
+			if ctx.Err() != nil {
+				return out, ctx.Err()
+			}
+			line++
+			for _, s := range opts.ContentPattern.FindAllString(scanner.Text(), -1) {
+				out = append(out, Match{Path: path, Line: line, Text: s})
+			}
+		}
+		return out, scanner.Err()
+	}
+
 	// lastEmitted guards against emitting the same line twice when context
 	// windows of nearby matches overlap.
 	lastEmitted := 0
@@ -353,8 +383,13 @@ func scanReaderLines(ctx context.Context, path string, reader *bufio.Reader, opt
 		line++
 		text := scanner.Text()
 
+		matched := opts.ContentPattern.MatchString(text)
+		if opts.Invert {
+			matched = !matched
+		}
+
 		switch {
-		case opts.ContentPattern.MatchString(text):
+		case matched:
 			start := line - opts.Before
 			for _, r := range before {
 				if r.n >= start {
@@ -382,9 +417,10 @@ func scanReaderLines(ctx context.Context, path string, reader *bufio.Reader, opt
 }
 
 // sortMatches orders matches deterministically by path then line so that
-// concurrent scanning does not affect output.
+// concurrent scanning does not affect output. A stable sort preserves the
+// emission order of multiple matches on the same line (e.g. with -o).
 func sortMatches(m []Match) {
-	sort.Slice(m, func(i, j int) bool {
+	sort.SliceStable(m, func(i, j int) bool {
 		if m[i].Path != m[j].Path {
 			return m[i].Path < m[j].Path
 		}
@@ -394,4 +430,14 @@ func sortMatches(m []Match) {
 
 func isHidden(name string) bool {
 	return strings.HasPrefix(name, ".") && name != "." && name != ".."
+}
+
+// depthBelow reports how many directory levels path sits below root, with
+// root's direct children at depth 1.
+func depthBelow(root, path string) int {
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == "." {
+		return 0
+	}
+	return strings.Count(rel, string(filepath.Separator)) + 1
 }

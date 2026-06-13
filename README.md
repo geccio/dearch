@@ -47,6 +47,9 @@ git diff | dearch -content '^\+' -
 | `-i`         | Case-insensitive matching for both `-name` and `-content`.            |
 | `-w`         | Match `-content` only at word boundaries.                            |
 | `-x`         | Match `-content` only against whole lines.                           |
+| `-v`         | Select lines that do *not* match `-content`.                         |
+| `-o`         | Print only the matched part of each line, one per match.             |
+| `-max-depth` | Limit recursion to this many directory levels (0 = unlimited).        |
 | `-A`         | Print this many lines of context after each match.                   |
 | `-B`         | Print this many lines of context before each match.                  |
 | `-C`         | Print this many lines of context before and after each match.        |
@@ -122,6 +125,15 @@ with `-color=always`.
 | `0`  | At least one match was found.    |
 | `1`  | No matches, or a runtime error.  |
 | `2`  | Invalid flags or usage.          |
+
+## Limitations
+
+- Only per-directory `.gitignore` files are honoured. Git's global
+  `core.excludesfile`, `.git/info/exclude`, and `.ignore` files are not read.
+- When mixing stdin (`-`) with file paths, stdin results are printed after the
+  file results rather than interleaved in argument order.
+- Overlapping search roots (e.g. `dearch ... a a/b`) may report the same file
+  more than once.
 
 ## Development
 

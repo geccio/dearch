@@ -362,6 +362,95 @@ func TestScanReaderRequiresContent(t *testing.T) {
 	}
 }
 
+func TestInvert(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("keep\ndrop\nkeep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Run(context.Background(), Options{
+		Root:           root,
+		ContentPattern: regexp.MustCompile(`drop`),
+		Invert:         true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("want 2 non-matching lines, got %d: %v", len(got), got)
+	}
+	for _, m := range got {
+		if m.Text != "keep" {
+			t.Errorf("inverted result should be a non-matching line, got %q", m.Text)
+		}
+	}
+}
+
+func TestOnlyMatching(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("ab12cd34\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Run(context.Background(), Options{
+		Root:           root,
+		ContentPattern: regexp.MustCompile(`\d+`),
+		OnlyMatching:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("want 2 substring matches, got %d: %v", len(got), got)
+	}
+	if got[0].Text != "12" || got[1].Text != "34" {
+		t.Errorf("want substrings 12,34 in order, got %q,%q", got[0].Text, got[1].Text)
+	}
+}
+
+func TestMaxDepth(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"top.txt":        "needle\n",
+		"a/mid.txt":      "needle\n",
+		"a/b/deep.txt":   "needle\n",
+		"a/b/c/deep.txt": "needle\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Depth 1 => only top.txt (root's direct file); subdirs are not descended.
+	got, err := Run(context.Background(), Options{
+		Root:           root,
+		ContentPattern: regexp.MustCompile(`needle`),
+		MaxDepth:       1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || filepath.Base(got[0].Path) != "top.txt" {
+		t.Fatalf("MaxDepth 1: want only top.txt, got %d: %v", len(got), got)
+	}
+
+	// Depth 2 adds a/mid.txt but still excludes a/b/deep.txt and deeper.
+	got2, err := Run(context.Background(), Options{
+		Root:           root,
+		ContentPattern: regexp.MustCompile(`needle`),
+		MaxDepth:       2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got2) != 2 {
+		t.Fatalf("MaxDepth 2: want 2 matches (top.txt, a/mid.txt), got %d: %v", len(got2), got2)
+	}
+}
+
 func TestContextCancellation(t *testing.T) {
 	root := writeTree(t)
 	ctx, cancel := context.WithCancel(context.Background())

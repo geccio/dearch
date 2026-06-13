@@ -40,6 +40,9 @@ func run(args []string, stdout, stderr *os.File) int {
 		ignoreCase = fs.Bool("i", false, "case-insensitive matching for both -name and -content")
 		word       = fs.Bool("w", false, "match -content only at word boundaries")
 		line       = fs.Bool("x", false, "match -content only against whole lines")
+		invert     = fs.Bool("v", false, "select lines that do NOT match -content")
+		onlyMatch  = fs.Bool("o", false, "print only the matched part of each line, one per match")
+		maxDepth   = fs.Int("max-depth", 0, "limit recursion to this many directory levels (0 = unlimited)")
 		hidden     = fs.Bool("hidden", false, "include hidden files and directories")
 		symlinks   = fs.Bool("symlinks", false, "include symlinked files")
 		gitignore  = fs.Bool("gitignore", true, "honour .gitignore files and skip .git directories (use -gitignore=false to disable)")
@@ -88,6 +91,14 @@ func run(args []string, stdout, stderr *os.File) int {
 		fmt.Fprintln(stderr, "dearch: context line counts (-A, -B, -C) must be non-negative")
 		return 2
 	}
+	if *maxDepth < 0 {
+		fmt.Fprintln(stderr, "dearch: -max-depth must be non-negative")
+		return 2
+	}
+	if *onlyMatch && *invert {
+		fmt.Fprintln(stderr, "dearch: -o and -v are mutually exclusive")
+		return 2
+	}
 	// -C N is shorthand for -A N -B N; an explicit -A/-B still wins when larger.
 	ctxBefore := max(*before, *around)
 	ctxAfter := max(*after, *around)
@@ -102,6 +113,9 @@ func run(args []string, stdout, stderr *os.File) int {
 		UseGitignore:   *gitignore,
 		Before:         ctxBefore,
 		After:          ctxAfter,
+		Invert:         *invert,
+		OnlyMatching:   *onlyMatch,
+		MaxDepth:       *maxDepth,
 		Stats:          &st,
 	}
 
@@ -166,7 +180,7 @@ func run(args []string, stdout, stderr *os.File) int {
 		CountOnly: *countOnly,
 		Color:     useColor,
 		Pattern:   opts.ContentPattern,
-		Grouped:   ctxBefore > 0 || ctxAfter > 0,
+		Grouped:   (ctxBefore > 0 || ctxAfter > 0) && !*onlyMatch,
 	})
 
 	if *showStats {
