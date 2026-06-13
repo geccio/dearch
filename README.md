@@ -35,6 +35,7 @@ If `path` is omitted, the current directory is searched.
 | `-i`         | Case-insensitive matching for both `-name` and `-content`.            |
 | `-l`         | Print only the paths of files with matches.                          |
 | `-c`         | Print only a count of matching lines per file.                       |
+| `-color`     | Colourise output: `auto` (default), `always`, or `never`.            |
 | `-a`         | Search binary files too (skipped during content matching by default). |
 | `-gitignore` | Honour `.gitignore` files and skip `.git/` (default on; `-gitignore=false` to disable). |
 | `-hidden`    | Include hidden files and directories (skipped by default).            |
@@ -81,6 +82,11 @@ dearch -content 'TODO' -c
 
 - **Name-only** matches print the file path: `path/to/file`
 - **Content** matches print `path:line:matched text` (grep-style)
+
+When writing to a terminal, output is colourised by default (paths, line
+numbers, and the matched substring). Colour is disabled automatically when
+output is piped, when `NO_COLOR` is set, or with `-color=never`; force it on
+with `-color=always`.
 
 ## Exit codes
 

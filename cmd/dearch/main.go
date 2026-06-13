@@ -18,8 +18,8 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
-	"sort"
 
+	"github.com/geccio/dearch/internal/render"
 	"github.com/geccio/dearch/internal/search"
 )
 
@@ -40,6 +40,7 @@ func run(args []string, stdout, stderr *os.File) int {
 		allFiles   = fs.Bool("a", false, "search binary files too (by default they are skipped during content matching)")
 		filesOnly  = fs.Bool("l", false, "print only the paths of files with matches, one per line")
 		countOnly  = fs.Bool("c", false, "print only a count of matching lines per file")
+		color      = fs.String("color", "auto", "colourise output: auto, always, or never")
 		workers    = fs.Int("workers", 0, "number of concurrent content scanners (0 = number of CPUs)")
 		maxSize    = fs.Int64("max-size", 10<<20, "skip content matching for files larger than this many bytes (0 = no limit)")
 	)
@@ -59,6 +60,11 @@ func run(args []string, stdout, stderr *os.File) int {
 	}
 	if *filesOnly && *countOnly {
 		fmt.Fprintln(stderr, "dearch: -l and -c are mutually exclusive")
+		return 2
+	}
+	useColor, ok := resolveColor(*color, stdout)
+	if !ok {
+		fmt.Fprintf(stderr, "dearch: invalid -color value %q (want auto, always, or never)\n", *color)
 		return 2
 	}
 
@@ -89,7 +95,12 @@ func run(args []string, stdout, stderr *os.File) int {
 	defer stop()
 
 	matches, err := search.Run(ctx, opts)
-	printMatches(stdout, matches, *filesOnly, *countOnly)
+	render.Matches(stdout, matches, render.Options{
+		FilesOnly: *filesOnly,
+		CountOnly: *countOnly,
+		Color:     useColor,
+		Pattern:   opts.ContentPattern,
+	})
 	if err != nil && err != context.Canceled {
 		fmt.Fprintf(stderr, "dearch: %v\n", err)
 		return 1
@@ -100,40 +111,31 @@ func run(args []string, stdout, stderr *os.File) int {
 	return 0
 }
 
-// printMatches renders results according to the selected output mode. Matches
-// arrive already sorted by path then line.
-func printMatches(out *os.File, matches []search.Match, filesOnly, countOnly bool) {
-	switch {
-	case filesOnly:
-		var last string
-		for _, m := range matches {
-			if m.Path != last {
-				fmt.Fprintln(out, m.Path)
-				last = m.Path
-			}
+// resolveColor decides whether to emit ANSI colour. "auto" enables colour only
+// when stdout is a terminal and NO_COLOR is unset. The boolean is false for an
+// unrecognised mode.
+func resolveColor(mode string, stdout *os.File) (use bool, ok bool) {
+	switch mode {
+	case "always":
+		return true, true
+	case "never":
+		return false, true
+	case "auto":
+		if os.Getenv("NO_COLOR") != "" {
+			return false, true
 		}
-	case countOnly:
-		counts := map[string]int{}
-		var order []string
-		for _, m := range matches {
-			if _, seen := counts[m.Path]; !seen {
-				order = append(order, m.Path)
-			}
-			counts[m.Path]++
-		}
-		sort.Strings(order)
-		for _, p := range order {
-			fmt.Fprintf(out, "%s:%d\n", p, counts[p])
-		}
+		return isTerminal(stdout), true
 	default:
-		for _, m := range matches {
-			if m.Line > 0 {
-				fmt.Fprintf(out, "%s:%d:%s\n", m.Path, m.Line, m.Text)
-			} else {
-				fmt.Fprintln(out, m.Path)
-			}
-		}
+		return false, false
 	}
+}
+
+func isTerminal(f *os.File) bool {
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
 }
 
 // compile returns nil for an empty pattern so the search package treats it as
