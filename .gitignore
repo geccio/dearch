@@ -1,0 +1,16 @@
+# Binaries
+/dearch
+*.exe
+*.test
+*.out
+
+# Go workspace / build cache
+/bin/
+/dist/
+go.work
+go.work.sum
+
+# Editor / OS noise
+.idea/
+.vscode/
+.DS_Store

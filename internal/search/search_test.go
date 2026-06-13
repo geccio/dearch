@@ -1,0 +1,135 @@
+package search
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"regexp"
+	"testing"
+)
+
+// writeTree creates a small fixture directory tree and returns its root.
+func writeTree(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	files := map[string]string{
+		"alpha.txt":          "hello world\nfoo bar\n",
+		"beta.go":            "package main\nfunc main() {}\n",
+		"sub/gamma.txt":      "another hello\n",
+		"sub/delta.md":       "no match here\n",
+		".hidden/secret.txt": "hello hidden\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func TestRunRequiresCriteria(t *testing.T) {
+	_, err := Run(context.Background(), Options{Root: t.TempDir()})
+	if err != ErrNoCriteria {
+		t.Fatalf("want ErrNoCriteria, got %v", err)
+	}
+}
+
+func TestNameSearch(t *testing.T) {
+	root := writeTree(t)
+	got, err := Run(context.Background(), Options{
+		Root:        root,
+		NamePattern: regexp.MustCompile(`\.txt$`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// alpha.txt, sub/gamma.txt, sub/delta.md? no — only .txt. Hidden skipped.
+	if len(got) != 2 {
+		t.Fatalf("want 2 name matches, got %d: %v", len(got), got)
+	}
+	for _, m := range got {
+		if m.Line != 0 || m.Text != "" {
+			t.Errorf("name-only match should have empty line/text: %+v", m)
+		}
+	}
+}
+
+func TestContentSearch(t *testing.T) {
+	root := writeTree(t)
+	got, err := Run(context.Background(), Options{
+		Root:           root,
+		ContentPattern: regexp.MustCompile(`hello`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// alpha.txt line 1, sub/gamma.txt line 1. Hidden excluded by default.
+	if len(got) != 2 {
+		t.Fatalf("want 2 content matches, got %d: %v", len(got), got)
+	}
+}
+
+func TestIncludeHidden(t *testing.T) {
+	root := writeTree(t)
+	got, err := Run(context.Background(), Options{
+		Root:           root,
+		ContentPattern: regexp.MustCompile(`hello`),
+		IncludeHidden:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("want 3 matches with hidden, got %d: %v", len(got), got)
+	}
+}
+
+func TestNameAndContent(t *testing.T) {
+	root := writeTree(t)
+	got, err := Run(context.Background(), Options{
+		Root:           root,
+		NamePattern:    regexp.MustCompile(`gamma`),
+		ContentPattern: regexp.MustCompile(`hello`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("want 1 match, got %d: %v", len(got), got)
+	}
+	if got[0].Line != 1 {
+		t.Errorf("want line 1, got %d", got[0].Line)
+	}
+}
+
+func TestMaxFileSize(t *testing.T) {
+	root := writeTree(t)
+	got, err := Run(context.Background(), Options{
+		Root:           root,
+		ContentPattern: regexp.MustCompile(`hello`),
+		MaxFileSize:    1, // every file exceeds this, so no content scanned
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("want 0 matches under tiny size cap, got %d: %v", len(got), got)
+	}
+}
+
+func TestContextCancellation(t *testing.T) {
+	root := writeTree(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := Run(ctx, Options{
+		Root:        root,
+		NamePattern: regexp.MustCompile(`.`),
+	})
+	if err != context.Canceled {
+		t.Fatalf("want context.Canceled, got %v", err)
+	}
+}

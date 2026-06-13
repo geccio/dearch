@@ -1,0 +1,82 @@
+# dearch
+
+`dearch` is a small, dependency-free command-line tool for recursively
+searching files by **name**, by **content**, or both. Think of it as a focused
+cross between `find -name` and `grep -r`, built as a single static Go binary.
+
+## Install
+
+```sh
+go install github.com/geccio/dearch/cmd/dearch@latest
+```
+
+Or build from source:
+
+```sh
+go build -o dearch ./cmd/dearch
+```
+
+## Usage
+
+```
+dearch [flags] [path]
+```
+
+If `path` is omitted, the current directory is searched.
+
+### Flags
+
+| Flag         | Description                                                            |
+| ------------ | ---------------------------------------------------------------------- |
+| `-name`      | Regular expression matched against each file's base name.             |
+| `-content`   | Regular expression matched against file contents (line by line).      |
+| `-i`         | Case-insensitive matching for both `-name` and `-content`.            |
+| `-hidden`    | Include hidden files and directories (skipped by default).            |
+| `-symlinks`  | Include symlinked files (symlinked dirs are never traversed).         |
+| `-max-size`  | Skip content matching for files larger than N bytes (default 10 MiB). |
+
+At least one of `-name` or `-content` must be provided.
+
+### Examples
+
+Find all Go source files:
+
+```sh
+dearch -name '\.go$'
+```
+
+Find every line containing `TODO` under `src/`:
+
+```sh
+dearch -content 'TODO' src/
+```
+
+Find `deprecated` only inside Markdown files, case-insensitively:
+
+```sh
+dearch -name '\.md$' -content 'deprecated' -i
+```
+
+## Output
+
+- **Name-only** matches print the file path: `path/to/file`
+- **Content** matches print `path:line:matched text` (grep-style)
+
+## Exit codes
+
+| Code | Meaning                          |
+| ---- | -------------------------------- |
+| `0`  | At least one match was found.    |
+| `1`  | No matches, or a runtime error.  |
+| `2`  | Invalid flags or usage.          |
+
+## Development
+
+```sh
+go test ./...
+go vet ./...
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
