@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/geccio/dearch/internal/ignore"
 )
 
 // Options configures a search run.
@@ -41,6 +43,9 @@ type Options struct {
 	// Workers sets the number of concurrent content scanners. Values <= 0
 	// default to runtime.NumCPU().
 	Workers int
+	// UseGitignore honours .gitignore files found during the walk and always
+	// skips ".git" directories.
+	UseGitignore bool
 }
 
 // Match describes a single search result. When the search was name-only,
@@ -71,6 +76,11 @@ func Run(ctx context.Context, opts Options) ([]Match, error) {
 		root = "."
 	}
 
+	var ignorer *ignore.Matcher
+	if opts.UseGitignore {
+		ignorer = ignore.New(root)
+	}
+
 	var candidates []string
 	var matches []Match
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -91,6 +101,18 @@ func Run(ctx context.Context, opts Options) ([]Match, error) {
 				return fs.SkipDir
 			}
 			return nil
+		}
+
+		if ignorer != nil && path != root {
+			if d.IsDir() && name == ".git" {
+				return fs.SkipDir
+			}
+			if ignorer.Match(path, d.IsDir()) {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
 		}
 
 		if d.IsDir() {

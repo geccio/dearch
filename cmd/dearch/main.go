@@ -36,6 +36,7 @@ func run(args []string, stdout, stderr *os.File) int {
 		ignoreCase = fs.Bool("i", false, "case-insensitive matching for both -name and -content")
 		hidden     = fs.Bool("hidden", false, "include hidden files and directories")
 		symlinks   = fs.Bool("symlinks", false, "include symlinked files")
+		gitignore  = fs.Bool("gitignore", true, "honour .gitignore files and skip .git directories (use -gitignore=false to disable)")
 		allFiles   = fs.Bool("a", false, "search binary files too (by default they are skipped during content matching)")
 		filesOnly  = fs.Bool("l", false, "print only the paths of files with matches, one per line")
 		countOnly  = fs.Bool("c", false, "print only a count of matching lines per file")
@@ -68,6 +69,7 @@ func run(args []string, stdout, stderr *os.File) int {
 		MaxFileSize:    *maxSize,
 		SkipBinary:     !*allFiles,
 		Workers:        *workers,
+		UseGitignore:   *gitignore,
 	}
 	if fs.NArg() > 0 {
 		opts.Root = fs.Arg(0)

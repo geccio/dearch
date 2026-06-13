@@ -3,6 +3,8 @@
 `dearch` is a small, dependency-free command-line tool for recursively
 searching files by **name**, by **content**, or both. Think of it as a focused
 cross between `find -name` and `grep -r`, built as a single static Go binary.
+By default it honours `.gitignore` files and skips `.git/`, so results stay
+focused on the files you actually track.
 
 ## Install
 
@@ -34,6 +36,7 @@ If `path` is omitted, the current directory is searched.
 | `-l`         | Print only the paths of files with matches.                          |
 | `-c`         | Print only a count of matching lines per file.                       |
 | `-a`         | Search binary files too (skipped during content matching by default). |
+| `-gitignore` | Honour `.gitignore` files and skip `.git/` (default on; `-gitignore=false` to disable). |
 | `-hidden`    | Include hidden files and directories (skipped by default).            |
 | `-symlinks`  | Include symlinked files (symlinked dirs are never traversed).         |
 | `-workers`   | Number of concurrent content scanners (0 = number of CPUs).          |

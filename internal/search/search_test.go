@@ -173,6 +173,53 @@ func TestResultsAreSorted(t *testing.T) {
 	}
 }
 
+func TestUseGitignore(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		".gitignore":    "*.log\nbuild/\n",
+		"keep.txt":      "needle\n",
+		"app.log":       "needle\n",
+		"build/out.txt": "needle\n",
+		"src/main.go":   "needle\n",
+		"src/debug.log": "needle\n",
+		".git/config":   "needle\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := Run(context.Background(), Options{
+		Root:           root,
+		ContentPattern: regexp.MustCompile(`needle`),
+		IncludeHidden:  true, // ensure .git is skipped by gitignore logic, not hidden logic
+		UseGitignore:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var bases []string
+	for _, m := range got {
+		bases = append(bases, filepath.Base(m.Path))
+	}
+	// Expect only keep.txt and src/main.go; logs, build/, and .git/ excluded.
+	if len(got) != 2 {
+		t.Fatalf("want 2 matches, got %d: %v", len(got), bases)
+	}
+	want := map[string]bool{"keep.txt": true, "main.go": true}
+	for _, b := range bases {
+		if !want[b] {
+			t.Errorf("unexpected match %q (should have been gitignored)", b)
+		}
+	}
+}
+
 func TestContextCancellation(t *testing.T) {
 	root := writeTree(t)
 	ctx, cancel := context.WithCancel(context.Background())
