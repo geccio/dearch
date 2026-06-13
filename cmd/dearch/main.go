@@ -23,6 +23,9 @@ import (
 	"github.com/geccio/dearch/internal/search"
 )
 
+// version is overridden at build time via -ldflags "-X main.version=...".
+var version = "dev"
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -41,6 +44,7 @@ func run(args []string, stdout, stderr *os.File) int {
 		filesOnly  = fs.Bool("l", false, "print only the paths of files with matches, one per line")
 		countOnly  = fs.Bool("c", false, "print only a count of matching lines per file")
 		color      = fs.String("color", "auto", "colourise output: auto, always, or never")
+		showVer    = fs.Bool("version", false, "print version and exit")
 		workers    = fs.Int("workers", 0, "number of concurrent content scanners (0 = number of CPUs)")
 		maxSize    = fs.Int64("max-size", 10<<20, "skip content matching for files larger than this many bytes (0 = no limit)")
 	)
@@ -51,6 +55,11 @@ func run(args []string, stdout, stderr *os.File) int {
 	}
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+
+	if *showVer {
+		fmt.Fprintf(stdout, "dearch %s\n", version)
+		return 0
 	}
 
 	if *namePat == "" && *contentPat == "" {

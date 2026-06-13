@@ -8,6 +8,10 @@ focused on the files you actually track.
 
 ## Install
 
+Download a prebuilt binary for your platform from the
+[releases page](https://github.com/geccio/dearch/releases) (Linux, macOS, and
+Windows; amd64 and arm64), or install with Go:
+
 ```sh
 go install github.com/geccio/dearch/cmd/dearch@latest
 ```
@@ -17,6 +21,8 @@ Or build from source:
 ```sh
 go build -o dearch ./cmd/dearch
 ```
+
+Check the version with `dearch -version`.
 
 ## Usage
 
