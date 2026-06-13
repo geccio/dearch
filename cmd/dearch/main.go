@@ -44,6 +44,9 @@ func run(args []string, stdout, stderr *os.File) int {
 		filesOnly  = fs.Bool("l", false, "print only the paths of files with matches, one per line")
 		countOnly  = fs.Bool("c", false, "print only a count of matching lines per file")
 		color      = fs.String("color", "auto", "colourise output: auto, always, or never")
+		after      = fs.Int("A", 0, "print this many lines of context after each match")
+		before     = fs.Int("B", 0, "print this many lines of context before each match")
+		around     = fs.Int("C", 0, "print this many lines of context before and after each match")
 		showVer    = fs.Bool("version", false, "print version and exit")
 		workers    = fs.Int("workers", 0, "number of concurrent content scanners (0 = number of CPUs)")
 		maxSize    = fs.Int64("max-size", 10<<20, "skip content matching for files larger than this many bytes (0 = no limit)")
@@ -76,6 +79,13 @@ func run(args []string, stdout, stderr *os.File) int {
 		fmt.Fprintf(stderr, "dearch: invalid -color value %q (want auto, always, or never)\n", *color)
 		return 2
 	}
+	if *after < 0 || *before < 0 || *around < 0 {
+		fmt.Fprintln(stderr, "dearch: context line counts (-A, -B, -C) must be non-negative")
+		return 2
+	}
+	// -C N is shorthand for -A N -B N; an explicit -A/-B still wins when larger.
+	ctxBefore := max(*before, *around)
+	ctxAfter := max(*after, *around)
 
 	opts := search.Options{
 		Root:           ".",
@@ -85,6 +95,8 @@ func run(args []string, stdout, stderr *os.File) int {
 		SkipBinary:     !*allFiles,
 		Workers:        *workers,
 		UseGitignore:   *gitignore,
+		Before:         ctxBefore,
+		After:          ctxAfter,
 	}
 	if fs.NArg() > 0 {
 		opts.Root = fs.Arg(0)
@@ -109,6 +121,7 @@ func run(args []string, stdout, stderr *os.File) int {
 		CountOnly: *countOnly,
 		Color:     useColor,
 		Pattern:   opts.ContentPattern,
+		Grouped:   ctxBefore > 0 || ctxAfter > 0,
 	})
 	if err != nil && err != context.Canceled {
 		fmt.Fprintf(stderr, "dearch: %v\n", err)

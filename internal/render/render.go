@@ -32,6 +32,9 @@ type Options struct {
 	// Pattern, when set and colour is enabled, is used to highlight the
 	// matched substrings within each content line.
 	Pattern *regexp.Regexp
+	// Grouped enables grep-style hunk separators ("--") between
+	// non-contiguous blocks of lines. Set this when context lines are in use.
+	Grouped bool
 }
 
 // Matches writes all matches to w according to opts. Matches are expected to be
@@ -50,6 +53,9 @@ func Matches(w io.Writer, matches []search.Match, opts Options) {
 		counts := map[string]int{}
 		var order []string
 		for _, m := range matches {
+			if m.Context {
+				continue // counts reflect actual matches, not context lines
+			}
 			if _, seen := counts[m.Path]; !seen {
 				order = append(order, m.Path)
 			}
@@ -63,17 +69,30 @@ func Matches(w io.Writer, matches []search.Match, opts Options) {
 				counts[p])
 		}
 	default:
+		prevPath := ""
+		prevLine := 0
+		first := true
 		for _, m := range matches {
-			if m.Line > 0 {
-				fmt.Fprintf(w, "%s%s%s%s%s\n",
-					opts.colorize(colPath, m.Path),
-					opts.colorize(colSep, ":"),
-					opts.colorize(colLine, fmt.Sprintf("%d", m.Line)),
-					opts.colorize(colSep, ":"),
-					opts.highlight(m.Text))
-			} else {
+			if m.Line == 0 {
 				fmt.Fprintln(w, opts.colorize(colPath, m.Path))
+				continue
 			}
+			if opts.Grouped && !first && (m.Path != prevPath || m.Line > prevLine+1) {
+				fmt.Fprintln(w, "--")
+			}
+			sep := ":" // a match line
+			text := opts.highlight(m.Text)
+			if m.Context {
+				sep = "-" // a context line, never contains the pattern
+				text = m.Text
+			}
+			fmt.Fprintf(w, "%s%s%s%s%s\n",
+				opts.colorize(colPath, m.Path),
+				opts.colorize(colSep, sep),
+				opts.colorize(colLine, fmt.Sprintf("%d", m.Line)),
+				opts.colorize(colSep, sep),
+				text)
+			prevPath, prevLine, first = m.Path, m.Line, false
 		}
 	}
 }

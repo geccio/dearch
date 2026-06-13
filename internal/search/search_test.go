@@ -220,6 +220,70 @@ func TestUseGitignore(t *testing.T) {
 	}
 }
 
+func TestContextLines(t *testing.T) {
+	root := t.TempDir()
+	content := "l1\nl2\nMATCH\nl4\nl5\n"
+	if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := Run(context.Background(), Options{
+		Root:           root,
+		ContentPattern: regexp.MustCompile(`MATCH`),
+		Before:         1,
+		After:          1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Expect line 2 (before, context), line 3 (match), line 4 (after, context).
+	if len(got) != 3 {
+		t.Fatalf("want 3 lines, got %d: %+v", len(got), got)
+	}
+	want := []struct {
+		line    int
+		text    string
+		context bool
+	}{
+		{2, "l2", true},
+		{3, "MATCH", false},
+		{4, "l4", true},
+	}
+	for i, w := range want {
+		if got[i].Line != w.line || got[i].Text != w.text || got[i].Context != w.context {
+			t.Errorf("line %d: got %+v, want %v", i, got[i], w)
+		}
+	}
+}
+
+func TestOverlappingContextNoDuplicates(t *testing.T) {
+	root := t.TempDir()
+	// Two matches one line apart: their context windows overlap.
+	content := "a\nMATCH\nb\nMATCH\nc\n"
+	if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := Run(context.Background(), Options{
+		Root:           root,
+		ContentPattern: regexp.MustCompile(`MATCH`),
+		Before:         1,
+		After:          1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Lines 1..5 each appear exactly once, in order, no duplicates.
+	if len(got) != 5 {
+		t.Fatalf("want 5 distinct lines, got %d: %+v", len(got), got)
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i].Line <= got[i-1].Line {
+			t.Fatalf("lines not strictly increasing / duplicated: %+v", got)
+		}
+	}
+}
+
 func TestContextCancellation(t *testing.T) {
 	root := writeTree(t)
 	ctx, cancel := context.WithCancel(context.Background())

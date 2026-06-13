@@ -58,6 +58,44 @@ func TestNoColorMeansNoEscapes(t *testing.T) {
 	}
 }
 
+func TestContextSeparators(t *testing.T) {
+	// A context line uses '-' separators; non-contiguous hunks get "--".
+	got := render([]search.Match{
+		{Path: "f", Line: 2, Text: "b", Context: true},
+		{Path: "f", Line: 3, Text: "MATCH"},
+		{Path: "f", Line: 4, Text: "a", Context: true},
+		{Path: "f", Line: 9, Text: "MATCH"}, // gap -> separator
+	}, Options{Grouped: true})
+
+	want := "f-2-b\nf:3:MATCH\nf-4-a\n--\nf:9:MATCH\n"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestNoSeparatorWithoutGrouping(t *testing.T) {
+	// Without Grouped, non-adjacent matches do not get "--" separators.
+	got := render([]search.Match{
+		{Path: "f", Line: 1, Text: "MATCH"},
+		{Path: "f", Line: 9, Text: "MATCH"},
+	}, Options{})
+	want := "f:1:MATCH\nf:9:MATCH\n"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestCountIgnoresContextLines(t *testing.T) {
+	got := render([]search.Match{
+		{Path: "f", Line: 1, Text: "x", Context: true},
+		{Path: "f", Line: 2, Text: "MATCH"},
+		{Path: "f", Line: 3, Text: "y", Context: true},
+	}, Options{CountOnly: true})
+	if got != "f:1\n" {
+		t.Fatalf("count should ignore context lines, got %q", got)
+	}
+}
+
 func TestColorHighlightsMatch(t *testing.T) {
 	got := render([]search.Match{{Path: "a.go", Line: 1, Text: "a needle b"}},
 		Options{Color: true, Pattern: regexp.MustCompile("needle")})

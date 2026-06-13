@@ -39,6 +39,9 @@ If `path` is omitted, the current directory is searched.
 | `-name`      | Regular expression matched against each file's base name.             |
 | `-content`   | Regular expression matched against file contents (line by line).      |
 | `-i`         | Case-insensitive matching for both `-name` and `-content`.            |
+| `-A`         | Print this many lines of context after each match.                   |
+| `-B`         | Print this many lines of context before each match.                  |
+| `-C`         | Print this many lines of context before and after each match.        |
 | `-l`         | Print only the paths of files with matches.                          |
 | `-c`         | Print only a count of matching lines per file.                       |
 | `-color`     | Colourise output: `auto` (default), `always`, or `never`.            |
@@ -83,6 +86,15 @@ Count `TODO` occurrences per file:
 ```sh
 dearch -content 'TODO' -c
 ```
+
+Show two lines of context around each `panic`:
+
+```sh
+dearch -content 'panic' -C 2
+```
+
+Context lines are printed grep-style: match lines use `path:line:text` and
+context lines use `path-line-text`, with `--` separating non-adjacent hunks.
 
 ## Output
 

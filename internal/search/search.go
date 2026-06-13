@@ -46,14 +46,21 @@ type Options struct {
 	// UseGitignore honours .gitignore files found during the walk and always
 	// skips ".git" directories.
 	UseGitignore bool
+	// Before and After request that many context lines around each content
+	// match, in the manner of grep -B and -A. They have no effect on
+	// name-only searches.
+	Before int
+	After  int
 }
 
 // Match describes a single search result. When the search was name-only,
-// Line is zero and Text is empty.
+// Line is zero and Text is empty. Context is true for lines emitted only as
+// surrounding context (via Options.Before/After) rather than as actual matches.
 type Match struct {
-	Path string
-	Line int
-	Text string
+	Path    string
+	Line    int
+	Text    string
+	Context bool
 }
 
 // ErrNoCriteria is returned by Run when neither a name nor a content pattern
@@ -233,6 +240,25 @@ func scanContent(ctx context.Context, path string, opts Options) ([]Match, error
 	var out []Match
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+
+	// lastEmitted guards against emitting the same line twice when context
+	// windows of nearby matches overlap.
+	lastEmitted := 0
+	emit := func(n int, text string, isContext bool) {
+		if n <= lastEmitted {
+			return
+		}
+		out = append(out, Match{Path: path, Line: n, Text: text, Context: isContext})
+		lastEmitted = n
+	}
+
+	type lineRec struct {
+		n    int
+		text string
+	}
+	var before []lineRec // ring buffer of the last opts.Before lines
+	printAfter := 0
+
 	line := 0
 	for scanner.Scan() {
 		if ctx.Err() != nil {
@@ -240,8 +266,27 @@ func scanContent(ctx context.Context, path string, opts Options) ([]Match, error
 		}
 		line++
 		text := scanner.Text()
-		if opts.ContentPattern.MatchString(text) {
-			out = append(out, Match{Path: path, Line: line, Text: text})
+
+		switch {
+		case opts.ContentPattern.MatchString(text):
+			start := line - opts.Before
+			for _, r := range before {
+				if r.n >= start {
+					emit(r.n, r.text, true)
+				}
+			}
+			emit(line, text, false)
+			printAfter = opts.After
+		case printAfter > 0:
+			emit(line, text, true)
+			printAfter--
+		}
+
+		if opts.Before > 0 {
+			before = append(before, lineRec{line, text})
+			if len(before) > opts.Before {
+				before = before[1:]
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
