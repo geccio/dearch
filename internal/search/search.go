@@ -3,13 +3,17 @@ package search
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"sort"
 	"strings"
+	"sync"
 )
 
 // Options configures a search run.
@@ -31,6 +35,12 @@ type Options struct {
 	// MaxFileSize, when greater than zero, skips content matching for files
 	// larger than this many bytes. Name matches are unaffected.
 	MaxFileSize int64
+	// SkipBinary skips content matching for files that appear to be binary
+	// (detected by a NUL byte in the first chunk). Name matches are unaffected.
+	SkipBinary bool
+	// Workers sets the number of concurrent content scanners. Values <= 0
+	// default to runtime.NumCPU().
+	Workers int
 }
 
 // Match describes a single search result. When the search was name-only,
@@ -45,8 +55,12 @@ type Match struct {
 // is supplied, since that would match every file with no useful output.
 var ErrNoCriteria = errors.New("search: at least one of NamePattern or ContentPattern is required")
 
-// Run walks Options.Root and returns matches. The walk stops early if ctx is
-// cancelled, returning ctx.Err() alongside any matches found so far.
+// Run walks Options.Root and returns matches sorted by path then line. The
+// walk stops early if ctx is cancelled, returning ctx.Err() alongside any
+// matches found so far.
+//
+// Directory traversal is single-threaded; content scanning is parallelised
+// across Options.Workers goroutines.
 func Run(ctx context.Context, opts Options) ([]Match, error) {
 	if opts.NamePattern == nil && opts.ContentPattern == nil {
 		return nil, ErrNoCriteria
@@ -57,6 +71,7 @@ func Run(ctx context.Context, opts Options) ([]Match, error) {
 		root = "."
 	}
 
+	var candidates []string
 	var matches []Match
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -100,19 +115,76 @@ func Run(ctx context.Context, opts Options) ([]Match, error) {
 			matches = append(matches, Match{Path: path})
 			return nil
 		}
-
-		found, scanErr := scanContent(ctx, path, opts)
-		if scanErr != nil {
-			return nil // unreadable file, skip
-		}
-		matches = append(matches, found...)
+		candidates = append(candidates, path)
 		return nil
 	})
 
 	if walkErr != nil {
+		sortMatches(matches)
 		return matches, walkErr
 	}
+
+	if opts.ContentPattern != nil {
+		scanned, err := scanAll(ctx, candidates, opts)
+		matches = append(matches, scanned...)
+		if err != nil {
+			sortMatches(matches)
+			return matches, err
+		}
+	}
+
+	sortMatches(matches)
 	return matches, ctx.Err()
+}
+
+// scanAll content-scans the candidate paths using a bounded worker pool.
+func scanAll(ctx context.Context, paths []string, opts Options) ([]Match, error) {
+	workers := opts.Workers
+	if workers <= 0 {
+		workers = runtime.NumCPU()
+	}
+	if workers > len(paths) {
+		workers = len(paths)
+	}
+	if workers == 0 {
+		return nil, nil
+	}
+
+	jobs := make(chan string)
+	var (
+		mu  sync.Mutex
+		out []Match
+		wg  sync.WaitGroup
+	)
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for path := range jobs {
+				found, err := scanContent(ctx, path, opts)
+				if err != nil {
+					continue // unreadable file, skip
+				}
+				if len(found) > 0 {
+					mu.Lock()
+					out = append(out, found...)
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+
+	for _, p := range paths {
+		if ctx.Err() != nil {
+			break
+		}
+		jobs <- p
+	}
+	close(jobs)
+	wg.Wait()
+
+	return out, ctx.Err()
 }
 
 func scanContent(ctx context.Context, path string, opts Options) ([]Match, error) {
@@ -128,8 +200,16 @@ func scanContent(ctx context.Context, path string, opts Options) ([]Match, error
 	}
 	defer f.Close()
 
+	reader := bufio.NewReader(f)
+	if opts.SkipBinary {
+		peek, _ := reader.Peek(8000)
+		if bytes.IndexByte(peek, 0) >= 0 {
+			return nil, nil
+		}
+	}
+
 	var out []Match
-	scanner := bufio.NewScanner(f)
+	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	line := 0
 	for scanner.Scan() {
@@ -146,6 +226,17 @@ func scanContent(ctx context.Context, path string, opts Options) ([]Match, error
 		return out, err
 	}
 	return out, nil
+}
+
+// sortMatches orders matches deterministically by path then line so that
+// concurrent scanning does not affect output.
+func sortMatches(m []Match) {
+	sort.Slice(m, func(i, j int) bool {
+		if m[i].Path != m[j].Path {
+			return m[i].Path < m[j].Path
+		}
+		return m[i].Line < m[j].Line
+	})
 }
 
 func isHidden(name string) bool {

@@ -31,11 +31,16 @@ If `path` is omitted, the current directory is searched.
 | `-name`      | Regular expression matched against each file's base name.             |
 | `-content`   | Regular expression matched against file contents (line by line).      |
 | `-i`         | Case-insensitive matching for both `-name` and `-content`.            |
+| `-l`         | Print only the paths of files with matches.                          |
+| `-c`         | Print only a count of matching lines per file.                       |
+| `-a`         | Search binary files too (skipped during content matching by default). |
 | `-hidden`    | Include hidden files and directories (skipped by default).            |
 | `-symlinks`  | Include symlinked files (symlinked dirs are never traversed).         |
+| `-workers`   | Number of concurrent content scanners (0 = number of CPUs).          |
 | `-max-size`  | Skip content matching for files larger than N bytes (default 10 MiB). |
 
-At least one of `-name` or `-content` must be provided.
+At least one of `-name` or `-content` must be provided. `-l` and `-c` are
+mutually exclusive.
 
 ### Examples
 
@@ -55,6 +60,18 @@ Find `deprecated` only inside Markdown files, case-insensitively:
 
 ```sh
 dearch -name '\.md$' -content 'deprecated' -i
+```
+
+List just the files that contain `panic(`:
+
+```sh
+dearch -content 'panic\(' -l
+```
+
+Count `TODO` occurrences per file:
+
+```sh
+dearch -content 'TODO' -c
 ```
 
 ## Output

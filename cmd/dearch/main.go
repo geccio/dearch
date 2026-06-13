@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"sort"
 
 	"github.com/geccio/dearch/internal/search"
 )
@@ -35,6 +36,10 @@ func run(args []string, stdout, stderr *os.File) int {
 		ignoreCase = fs.Bool("i", false, "case-insensitive matching for both -name and -content")
 		hidden     = fs.Bool("hidden", false, "include hidden files and directories")
 		symlinks   = fs.Bool("symlinks", false, "include symlinked files")
+		allFiles   = fs.Bool("a", false, "search binary files too (by default they are skipped during content matching)")
+		filesOnly  = fs.Bool("l", false, "print only the paths of files with matches, one per line")
+		countOnly  = fs.Bool("c", false, "print only a count of matching lines per file")
+		workers    = fs.Int("workers", 0, "number of concurrent content scanners (0 = number of CPUs)")
 		maxSize    = fs.Int64("max-size", 10<<20, "skip content matching for files larger than this many bytes (0 = no limit)")
 	)
 	fs.Usage = func() {
@@ -51,12 +56,18 @@ func run(args []string, stdout, stderr *os.File) int {
 		fs.Usage()
 		return 2
 	}
+	if *filesOnly && *countOnly {
+		fmt.Fprintln(stderr, "dearch: -l and -c are mutually exclusive")
+		return 2
+	}
 
 	opts := search.Options{
 		Root:           ".",
 		IncludeHidden:  *hidden,
 		FollowSymlinks: *symlinks,
 		MaxFileSize:    *maxSize,
+		SkipBinary:     !*allFiles,
+		Workers:        *workers,
 	}
 	if fs.NArg() > 0 {
 		opts.Root = fs.Arg(0)
@@ -76,13 +87,7 @@ func run(args []string, stdout, stderr *os.File) int {
 	defer stop()
 
 	matches, err := search.Run(ctx, opts)
-	for _, m := range matches {
-		if m.Line > 0 {
-			fmt.Fprintf(stdout, "%s:%d:%s\n", m.Path, m.Line, m.Text)
-		} else {
-			fmt.Fprintln(stdout, m.Path)
-		}
-	}
+	printMatches(stdout, matches, *filesOnly, *countOnly)
 	if err != nil && err != context.Canceled {
 		fmt.Fprintf(stderr, "dearch: %v\n", err)
 		return 1
@@ -91,6 +96,42 @@ func run(args []string, stdout, stderr *os.File) int {
 		return 1 // grep convention: no matches is a non-zero exit
 	}
 	return 0
+}
+
+// printMatches renders results according to the selected output mode. Matches
+// arrive already sorted by path then line.
+func printMatches(out *os.File, matches []search.Match, filesOnly, countOnly bool) {
+	switch {
+	case filesOnly:
+		var last string
+		for _, m := range matches {
+			if m.Path != last {
+				fmt.Fprintln(out, m.Path)
+				last = m.Path
+			}
+		}
+	case countOnly:
+		counts := map[string]int{}
+		var order []string
+		for _, m := range matches {
+			if _, seen := counts[m.Path]; !seen {
+				order = append(order, m.Path)
+			}
+			counts[m.Path]++
+		}
+		sort.Strings(order)
+		for _, p := range order {
+			fmt.Fprintf(out, "%s:%d\n", p, counts[p])
+		}
+	default:
+		for _, m := range matches {
+			if m.Line > 0 {
+				fmt.Fprintf(out, "%s:%d:%s\n", m.Path, m.Line, m.Text)
+			} else {
+				fmt.Fprintln(out, m.Path)
+			}
+		}
+	}
 }
 
 // compile returns nil for an empty pattern so the search package treats it as

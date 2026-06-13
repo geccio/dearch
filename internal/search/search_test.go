@@ -121,6 +121,58 @@ func TestMaxFileSize(t *testing.T) {
 	}
 }
 
+func TestSkipBinary(t *testing.T) {
+	root := t.TempDir()
+	// A text file and a "binary" file both containing the pattern bytes.
+	if err := os.WriteFile(filepath.Join(root, "text.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "bin.dat"), []byte("hello\x00world"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	withSkip, err := Run(context.Background(), Options{
+		Root:           root,
+		ContentPattern: regexp.MustCompile(`hello`),
+		SkipBinary:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(withSkip) != 1 || filepath.Base(withSkip[0].Path) != "text.txt" {
+		t.Fatalf("SkipBinary should match only text.txt, got %v", withSkip)
+	}
+
+	without, err := Run(context.Background(), Options{
+		Root:           root,
+		ContentPattern: regexp.MustCompile(`hello`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(without) != 2 {
+		t.Fatalf("without SkipBinary should match both files, got %v", without)
+	}
+}
+
+func TestResultsAreSorted(t *testing.T) {
+	root := writeTree(t)
+	got, err := Run(context.Background(), Options{
+		Root:           root,
+		ContentPattern: regexp.MustCompile(`hello`),
+		IncludeHidden:  true,
+		Workers:        4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i-1].Path > got[i].Path {
+			t.Fatalf("results not sorted by path: %q before %q", got[i-1].Path, got[i].Path)
+		}
+	}
+}
+
 func TestContextCancellation(t *testing.T) {
 	root := writeTree(t)
 	ctx, cancel := context.WithCancel(context.Background())
