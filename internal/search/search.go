@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,14 +15,20 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/geccio/dearch/internal/ignore"
 )
 
 // Options configures a search run.
 type Options struct {
-	// Root is the directory to search from. Defaults to "." when empty.
+	// Root is the directory to search from. Defaults to "." when empty and
+	// Roots is also empty. Ignored when Roots is non-empty.
 	Root string
+	// Roots, when non-empty, is the list of directories or files to search.
+	// Each entry is walked in turn and the combined results are returned
+	// sorted by path then line.
+	Roots []string
 	// NamePattern, when set, is a regular expression matched against each
 	// file's base name. Empty means "match any name".
 	NamePattern *regexp.Regexp
@@ -51,6 +58,21 @@ type Options struct {
 	// name-only searches.
 	Before int
 	After  int
+	// Stats, when non-nil, is populated by Run with a summary of the search.
+	Stats *Stats
+}
+
+// Stats summarizes a completed search.
+type Stats struct {
+	// FilesSearched is the number of files whose names or contents were
+	// examined (after hidden/gitignore filtering).
+	FilesSearched int
+	// FilesMatched is the number of distinct files that produced a result.
+	FilesMatched int
+	// Matches is the total number of matching lines, excluding context lines.
+	Matches int
+	// Elapsed is the wall-clock duration of the search.
+	Elapsed time.Duration
 }
 
 // Match describes a single search result. When the search was name-only,
@@ -67,22 +89,56 @@ type Match struct {
 // is supplied, since that would match every file with no useful output.
 var ErrNoCriteria = errors.New("search: at least one of NamePattern or ContentPattern is required")
 
-// Run walks Options.Root and returns matches sorted by path then line. The
+// Run walks each search root and returns matches sorted by path then line. The
 // walk stops early if ctx is cancelled, returning ctx.Err() alongside any
-// matches found so far.
+// matches found so far. When opts.Stats is non-nil it is populated with a
+// summary of the run.
 //
 // Directory traversal is single-threaded; content scanning is parallelised
 // across Options.Workers goroutines.
 func Run(ctx context.Context, opts Options) ([]Match, error) {
+	start := time.Now()
 	if opts.NamePattern == nil && opts.ContentPattern == nil {
 		return nil, ErrNoCriteria
 	}
 
-	root := opts.Root
-	if root == "" {
-		root = "."
+	roots := opts.Roots
+	if len(roots) == 0 {
+		if opts.Root != "" {
+			roots = []string{opts.Root}
+		} else {
+			roots = []string{"."}
+		}
 	}
 
+	var matches []Match
+	searched := 0
+	var runErr error
+	for _, root := range roots {
+		m, n, err := runOne(ctx, root, opts)
+		matches = append(matches, m...)
+		searched += n
+		if err != nil {
+			runErr = err
+			break
+		}
+	}
+
+	sortMatches(matches)
+	if opts.Stats != nil {
+		opts.Stats.FilesSearched = searched
+		opts.Stats.Matches, opts.Stats.FilesMatched = summarize(matches)
+		opts.Stats.Elapsed = time.Since(start)
+	}
+	if runErr != nil {
+		return matches, runErr
+	}
+	return matches, ctx.Err()
+}
+
+// runOne walks a single root, returning its matches (unsorted) and the number
+// of files whose contents or names were examined.
+func runOne(ctx context.Context, root string, opts Options) ([]Match, int, error) {
 	var ignorer *ignore.Matcher
 	if opts.UseGitignore {
 		ignorer = ignore.New(root)
@@ -90,6 +146,7 @@ func Run(ctx context.Context, opts Options) ([]Match, error) {
 
 	var candidates []string
 	var matches []Match
+	searched := 0
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// Skip unreadable entries rather than aborting the whole walk.
@@ -135,6 +192,8 @@ func Run(ctx context.Context, opts Options) ([]Match, error) {
 			return nil
 		}
 
+		searched++
+
 		if opts.NamePattern != nil && !opts.NamePattern.MatchString(name) {
 			return nil
 		}
@@ -149,21 +208,34 @@ func Run(ctx context.Context, opts Options) ([]Match, error) {
 	})
 
 	if walkErr != nil {
-		sortMatches(matches)
-		return matches, walkErr
+		return matches, searched, walkErr
 	}
 
 	if opts.ContentPattern != nil {
 		scanned, err := scanAll(ctx, candidates, opts)
 		matches = append(matches, scanned...)
 		if err != nil {
-			sortMatches(matches)
-			return matches, err
+			return matches, searched, err
 		}
 	}
 
-	sortMatches(matches)
-	return matches, ctx.Err()
+	return matches, searched, nil
+}
+
+// summarize counts actual (non-context) matches and the number of distinct
+// files those matches came from.
+func summarize(matches []Match) (total, files int) {
+	seen := map[string]bool{}
+	for _, m := range matches {
+		if !m.Context {
+			total++
+		}
+		if !seen[m.Path] {
+			seen[m.Path] = true
+			files++
+		}
+	}
+	return total, files
 }
 
 // scanAll content-scans the candidate paths using a bounded worker pool.
@@ -229,7 +301,21 @@ func scanContent(ctx context.Context, path string, opts Options) ([]Match, error
 	}
 	defer f.Close()
 
-	reader := bufio.NewReader(f)
+	return scanReaderLines(ctx, path, bufio.NewReader(f), opts)
+}
+
+// ScanReader content-searches an arbitrary reader (for example, standard
+// input), labelling results with name. It honours the content pattern,
+// context, and binary-skipping options; filesystem-specific options such as
+// name matching and MaxFileSize do not apply.
+func ScanReader(ctx context.Context, name string, r io.Reader, opts Options) ([]Match, error) {
+	if opts.ContentPattern == nil {
+		return nil, ErrNoCriteria
+	}
+	return scanReaderLines(ctx, name, bufio.NewReader(r), opts)
+}
+
+func scanReaderLines(ctx context.Context, path string, reader *bufio.Reader, opts Options) ([]Match, error) {
 	if opts.SkipBinary {
 		peek, _ := reader.Peek(8000)
 		if bytes.IndexByte(peek, 0) >= 0 {

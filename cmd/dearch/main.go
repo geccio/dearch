@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"time"
 
 	"github.com/geccio/dearch/internal/render"
 	"github.com/geccio/dearch/internal/search"
@@ -37,6 +38,8 @@ func run(args []string, stdout, stderr *os.File) int {
 		namePat    = fs.String("name", "", "regular expression matched against file base names")
 		contentPat = fs.String("content", "", "regular expression matched against file contents")
 		ignoreCase = fs.Bool("i", false, "case-insensitive matching for both -name and -content")
+		word       = fs.Bool("w", false, "match -content only at word boundaries")
+		line       = fs.Bool("x", false, "match -content only against whole lines")
 		hidden     = fs.Bool("hidden", false, "include hidden files and directories")
 		symlinks   = fs.Bool("symlinks", false, "include symlinked files")
 		gitignore  = fs.Bool("gitignore", true, "honour .gitignore files and skip .git directories (use -gitignore=false to disable)")
@@ -48,12 +51,14 @@ func run(args []string, stdout, stderr *os.File) int {
 		before     = fs.Int("B", 0, "print this many lines of context before each match")
 		around     = fs.Int("C", 0, "print this many lines of context before and after each match")
 		showVer    = fs.Bool("version", false, "print version and exit")
+		showStats  = fs.Bool("stats", false, "print a search summary to stderr when finished")
 		workers    = fs.Int("workers", 0, "number of concurrent content scanners (0 = number of CPUs)")
 		maxSize    = fs.Int64("max-size", 10<<20, "skip content matching for files larger than this many bytes (0 = no limit)")
 	)
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, "dearch recursively searches files by name and/or content.\n\n")
-		fmt.Fprintf(stderr, "Usage: dearch [flags] [path]\n\n")
+		fmt.Fprintf(stderr, "Usage: dearch [flags] [path ...]\n")
+		fmt.Fprintf(stderr, "A path of \"-\" reads from standard input (requires -content).\n\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -87,8 +92,8 @@ func run(args []string, stdout, stderr *os.File) int {
 	ctxBefore := max(*before, *around)
 	ctxAfter := max(*after, *around)
 
+	var st search.Stats
 	opts := search.Options{
-		Root:           ".",
 		IncludeHidden:  *hidden,
 		FollowSymlinks: *symlinks,
 		MaxFileSize:    *maxSize,
@@ -97,25 +102,65 @@ func run(args []string, stdout, stderr *os.File) int {
 		UseGitignore:   *gitignore,
 		Before:         ctxBefore,
 		After:          ctxAfter,
-	}
-	if fs.NArg() > 0 {
-		opts.Root = fs.Arg(0)
+		Stats:          &st,
 	}
 
+	// Positional arguments are search roots; "-" means standard input.
+	var fsRoots []string
+	useStdin := false
+	for _, a := range fs.Args() {
+		if a == "-" {
+			useStdin = true
+		} else {
+			fsRoots = append(fsRoots, a)
+		}
+	}
+	if len(fsRoots) == 0 && !useStdin {
+		fsRoots = []string{"."}
+	}
+	opts.Roots = fsRoots
+
 	var err error
-	if opts.NamePattern, err = compile(*namePat, *ignoreCase); err != nil {
+	if opts.NamePattern, err = compile(*namePat, *ignoreCase, false, false); err != nil {
 		fmt.Fprintf(stderr, "dearch: invalid -name pattern: %v\n", err)
 		return 2
 	}
-	if opts.ContentPattern, err = compile(*contentPat, *ignoreCase); err != nil {
+	if opts.ContentPattern, err = compile(*contentPat, *ignoreCase, *word, *line); err != nil {
 		fmt.Fprintf(stderr, "dearch: invalid -content pattern: %v\n", err)
+		return 2
+	}
+	if useStdin && opts.ContentPattern == nil {
+		fmt.Fprintln(stderr, "dearch: reading from stdin (-) requires -content")
 		return 2
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	matches, err := search.Run(ctx, opts)
+	start := time.Now()
+	var matches []search.Match
+	if len(fsRoots) > 0 {
+		matches, err = search.Run(ctx, opts)
+	}
+	matchCount, filesMatched, filesSearched := st.Matches, st.FilesMatched, st.FilesSearched
+
+	if useStdin {
+		sm, serr := search.ScanReader(ctx, "(standard input)", os.Stdin, opts)
+		matches = append(matches, sm...)
+		filesSearched++
+		if len(sm) > 0 {
+			filesMatched++
+		}
+		for _, m := range sm {
+			if !m.Context {
+				matchCount++
+			}
+		}
+		if serr != nil && serr != context.Canceled && err == nil {
+			err = serr
+		}
+	}
+
 	render.Matches(stdout, matches, render.Options{
 		FilesOnly: *filesOnly,
 		CountOnly: *countOnly,
@@ -123,6 +168,12 @@ func run(args []string, stdout, stderr *os.File) int {
 		Pattern:   opts.ContentPattern,
 		Grouped:   ctxBefore > 0 || ctxAfter > 0,
 	})
+
+	if *showStats {
+		fmt.Fprintf(stderr, "dearch: %d matches in %d files (%d searched) in %s\n",
+			matchCount, filesMatched, filesSearched, time.Since(start).Round(time.Microsecond))
+	}
+
 	if err != nil && err != context.Canceled {
 		fmt.Fprintf(stderr, "dearch: %v\n", err)
 		return 1
@@ -161,10 +212,17 @@ func isTerminal(f *os.File) bool {
 }
 
 // compile returns nil for an empty pattern so the search package treats it as
-// "unset" rather than "match everything".
-func compile(pat string, ignoreCase bool) (*regexp.Regexp, error) {
+// "unset" rather than "match everything". word wraps the pattern in word
+// boundaries and line anchors it to a whole line; line takes precedence.
+func compile(pat string, ignoreCase, word, line bool) (*regexp.Regexp, error) {
 	if pat == "" {
 		return nil, nil
+	}
+	switch {
+	case line:
+		pat = "^(?:" + pat + ")$"
+	case word:
+		pat = `\b(?:` + pat + `)\b`
 	}
 	if ignoreCase {
 		pat = "(?i)" + pat

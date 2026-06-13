@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -281,6 +282,83 @@ func TestOverlappingContextNoDuplicates(t *testing.T) {
 		if got[i].Line <= got[i-1].Line {
 			t.Fatalf("lines not strictly increasing / duplicated: %+v", got)
 		}
+	}
+}
+
+func TestMultipleRoots(t *testing.T) {
+	a := t.TempDir()
+	b := t.TempDir()
+	if err := os.WriteFile(filepath.Join(a, "x.txt"), []byte("needle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(b, "y.txt"), []byte("needle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := Run(context.Background(), Options{
+		Roots:          []string{a, b},
+		ContentPattern: regexp.MustCompile(`needle`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("want 2 matches across both roots, got %d: %v", len(got), got)
+	}
+}
+
+func TestStats(t *testing.T) {
+	root := t.TempDir()
+	for _, f := range []string{"a.txt", "b.txt", "c.txt"} {
+		body := "no match\n"
+		if f != "c.txt" {
+			body = "hit\nhit\n" // two matching lines each in a and b
+		}
+		if err := os.WriteFile(filepath.Join(root, f), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var stats Stats
+	_, err := Run(context.Background(), Options{
+		Root:           root,
+		ContentPattern: regexp.MustCompile(`hit`),
+		Stats:          &stats,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.FilesSearched != 3 {
+		t.Errorf("FilesSearched = %d, want 3", stats.FilesSearched)
+	}
+	if stats.FilesMatched != 2 {
+		t.Errorf("FilesMatched = %d, want 2", stats.FilesMatched)
+	}
+	if stats.Matches != 4 {
+		t.Errorf("Matches = %d, want 4", stats.Matches)
+	}
+	if stats.Elapsed <= 0 {
+		t.Errorf("Elapsed should be positive, got %v", stats.Elapsed)
+	}
+}
+
+func TestScanReader(t *testing.T) {
+	in := strings.NewReader("alpha\nbeta needle\ngamma\n")
+	got, err := ScanReader(context.Background(), "(stdin)", in, Options{
+		ContentPattern: regexp.MustCompile(`needle`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Path != "(stdin)" || got[0].Line != 2 {
+		t.Fatalf("unexpected stdin result: %+v", got)
+	}
+}
+
+func TestScanReaderRequiresContent(t *testing.T) {
+	_, err := ScanReader(context.Background(), "(stdin)", strings.NewReader("x"), Options{})
+	if err != ErrNoCriteria {
+		t.Fatalf("want ErrNoCriteria, got %v", err)
 	}
 }
 

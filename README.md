@@ -27,10 +27,16 @@ Check the version with `dearch -version`.
 ## Usage
 
 ```
-dearch [flags] [path]
+dearch [flags] [path ...]
 ```
 
-If `path` is omitted, the current directory is searched.
+If no path is given, the current directory is searched. Multiple paths may be
+supplied, and a path of `-` reads from standard input (which requires
+`-content`):
+
+```sh
+git diff | dearch -content '^\+' -
+```
 
 ### Flags
 
@@ -39,6 +45,8 @@ If `path` is omitted, the current directory is searched.
 | `-name`      | Regular expression matched against each file's base name.             |
 | `-content`   | Regular expression matched against file contents (line by line).      |
 | `-i`         | Case-insensitive matching for both `-name` and `-content`.            |
+| `-w`         | Match `-content` only at word boundaries.                            |
+| `-x`         | Match `-content` only against whole lines.                           |
 | `-A`         | Print this many lines of context after each match.                   |
 | `-B`         | Print this many lines of context before each match.                  |
 | `-C`         | Print this many lines of context before and after each match.        |
@@ -50,6 +58,7 @@ If `path` is omitted, the current directory is searched.
 | `-hidden`    | Include hidden files and directories (skipped by default).            |
 | `-symlinks`  | Include symlinked files (symlinked dirs are never traversed).         |
 | `-workers`   | Number of concurrent content scanners (0 = number of CPUs).          |
+| `-stats`     | Print a search summary (matches, files, elapsed) to stderr.          |
 | `-max-size`  | Skip content matching for files larger than N bytes (default 10 MiB). |
 
 At least one of `-name` or `-content` must be provided. `-l` and `-c` are
